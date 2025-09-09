@@ -1,0 +1,177 @@
+-- // Services
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlaceID = 3623096087
+
+-- // Load Rayfield UI
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+-- // Create Main Window
+local Window = Rayfield:CreateWindow({
+	Name = "Magic Killer",
+	LoadingTitle = "Magic Killing Script",
+	LoadingSubtitle = "by Mark",
+	ConfigurationSaving = { Enabled = false }
+})
+
+-- // Create Main Tab
+local Tab = Window:CreateTab("Main", 4483362458)
+
+-- // Variables
+local autoKillEnabled = false
+local autoPunchEnabled = false
+local autoHopEnabled = false
+local visitedServers = {}
+local lastCombatTime = 0
+local combatCooldown = 5 -- seconds after combat before hopping
+local cachedKillScript = nil
+local mainTask, autoHopTimerTask
+local toolCache = {} -- reuse table for memory efficiency
+
+-- ===== Utility: safe HttpGet helper =====
+local function safeHttpGet(url)
+	local ok, res = pcall(function() return game:HttpGet(url) end)
+	if ok then return res end
+	return nil, res
+end
+
+-- ===== Auto Kill =====
+local function runAutoKill()
+	if not cachedKillScript then
+		local url = "https://raw.githubusercontent.com/seth-pogi/-kill-alllllll/refs/heads/main/Code"
+		local response, err = safeHttpGet(url)
+		if response and response ~= "" then
+			cachedKillScript = response
+		else
+			warn("[AutoKill] Failed to load script:", err or "empty response")
+			return
+		end
+	end
+
+	local ok, err = pcall(function()
+		local fn = loadstring(cachedKillScript)
+		if type(fn) == "function" then
+			fn()
+		else
+			error("Loaded content is not a function")
+		end
+	end)
+
+	if ok then
+		lastCombatTime = tick()
+	else
+		warn("[AutoKill] Execution failed:", err)
+	end
+end
+
+-- ===== Ultra Fast Safe Punch =====
+local function runAutoPunch()
+	local char = workspace:FindFirstChild(LocalPlayer.Name)
+	if not char then return end
+
+	-- Clear previous cache efficiently
+	for i = 1, #toolCache do toolCache[i] = nil end
+
+	-- Cache punch tools from backpack and character
+	for _, tool in ipairs(LocalPlayer.Backpack:GetChildren()) do
+		if tool:IsA("Tool") and tool.Name:lower():find("punch") then
+			table.insert(toolCache, tool)
+		end
+	end
+	for _, tool in ipairs(char:GetChildren()) do
+		if tool:IsA("Tool") and tool.Name:lower():find("punch") then
+			table.insert(toolCache, tool)
+		end
+	end
+
+	-- Activate tools
+	for _, punchTool in ipairs(toolCache) do
+		-- guard
+		if not punchTool then break end
+		if punchTool.Parent ~= char then
+			punchTool.Parent = char
+			task.wait(0.01)
+		end
+		local attackTime = punchTool:FindFirstChild("attackTime")
+		if attackTime and typeof(attackTime.Value) == "number" then
+			-- keep it "safe fast"
+			pcall(function() attackTime.Value = 0.1 end)
+		end
+		pcall(function() punchTool:Activate() end)
+		lastCombatTime = tick()
+		-- small pause so we don't spam every frame if multiple tools exist
+		task.wait(0.03)
+	end
+end
+
+-- ===== Reliable Auto Hop =====
+local function runAutoHop()
+	local minPlayers, maxPlayers = 17, 20
+	local foundServer, cursor = false, nil
+
+	repeat
+		local success, serversData = pcall(function()
+			local url = "https://games.roblox.com/v1/games/"..tostring(PlaceID).."/servers/Public?sortOrder=Asc&limit=100"
+			if cursor then url = url.."&cursor="..tostring(cursor) end
+			local body = game:HttpGet(url)
+			return HttpService:JSONDecode(body)
+		end)
+
+		if success and serversData and serversData.data then
+			for _, server in ipairs(serversData.data) do
+				if server.id ~= game.JobId and
+				   server.playing >= minPlayers and server.playing <= maxPlayers and
+				   not visitedServers[server.id] then
+
+					visitedServers[server.id] = true
+					print("[AutoHop] Hopping to server:", server.id, "Players:", server.playing)
+					local teleportOk, teleportErr = pcall(function()
+						TeleportService:TeleportToPlaceInstance(PlaceID, server.id, LocalPlayer)
+					end)
+					if not teleportOk then
+						warn("[AutoHop] Teleport failed:", teleportErr)
+					end
+					foundServer = true
+					break
+				end
+			end
+			cursor = serversData.nextPageCursor
+		else
+			-- If the request failed, wait a bit and retry
+			task.wait(5)
+		end
+	until foundServer or not cursor
+
+	if not foundServer then
+		-- if we didn't find a server this run, wait a little before trying again elsewhere
+		task.wait(10)
+	end
+end
+
+-- ===== Combined Main Task =====
+local function startMainTask()
+	if mainTask then return end
+	mainTask = task.spawn(function()
+		-- loop while any feature is enabled
+		while autoKillEnabled or autoPunchEnabled or autoHopEnabled do
+			if autoKillEnabled then
+				pcall(runAutoKill)
+			end
+			if autoPunchEnabled then
+				pcall(runAutoPunch)
+			end
+			if autoHopEnabled and (tick() - lastCombatTime > combatCooldown) then
+				pcall(runAutoHop)
+			end
+			task.wait(0.05) -- safe fast loop
+		end
+		mainTask = nil
+	end)
+end
+
+-- ===== Stop Tasks Helper =====
+loca
